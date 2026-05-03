@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import os
-import re
 from datetime import datetime, timezone
+from typing import Any
 
 import pandas as pd
 import requests
@@ -11,34 +11,98 @@ import requests
 RAW_DATA_DIR = "data/raw"
 
 
-def clean_num(x):
-    if x is None:
-        return None
-    x = str(x).replace("$", "").replace(",", "").strip()
-    if x in {"", "--", "N/A"}:
-        return None
-    return float(x)
-
-
-def fetch_nasdaq_option_chain(ticker: str = "SPY") -> pd.DataFrame:
+def ensure_dirs() -> None:
+    """Create required project folders."""
     os.makedirs(RAW_DATA_DIR, exist_ok=True)
 
-    url = f"https://api.nasdaq.com/api/quote/{ticker}/option-chain"
+
+def clean_num(value: Any) -> float | None:
+    """
+    Convert Nasdaq numeric strings into floats.
+
+    Examples:
+    "$5.20" -> 5.20
+    "1,250" -> 1250.0
+    "--" -> None
+    """
+
+    if value is None:
+        return None
+
+    value = str(value).replace("$", "").replace(",", "").strip()
+
+    if value in {"", "--", "N/A", "nan"}:
+        return None
+
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def get_spot_price(ticker: str = "SPY", asset_class: str = "etf") -> float:
+    """
+    Pull the latest spot price from Nasdaq's quote info endpoint.
+    """
+
+    url = f"https://api.nasdaq.com/api/quote/{ticker}/info"
+
     params = {
-        "assetclass": "etf",
-        "limit": 9999,
+        "assetclass": asset_class,
     }
 
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "application/json",
-        "Referer": f"https://www.nasdaq.com/market-activity/etf/{ticker}/option-chain",
+        "Referer": f"https://www.nasdaq.com/market-activity/{asset_class}/{ticker}",
     }
 
     response = requests.get(url, params=params, headers=headers, timeout=30)
     response.raise_for_status()
 
     data = response.json()
+
+    price_text = data["data"]["primaryData"]["lastSalePrice"]
+
+    spot = clean_num(price_text)
+
+    if spot is None:
+        raise ValueError(f"Could not parse spot price for {ticker}: {price_text}")
+
+    return spot
+
+
+def fetch_nasdaq_option_chain(
+    ticker: str = "SPY",
+    asset_class: str = "etf",
+) -> pd.DataFrame:
+    """
+    Download current option-chain snapshot from Nasdaq.
+
+    Saves:
+        data/raw/{ticker}_raw_options.csv
+    """
+
+    ensure_dirs()
+
+    url = f"https://api.nasdaq.com/api/quote/{ticker}/option-chain"
+
+    params = {
+        "assetclass": asset_class,
+        "limit": 9999,
+    }
+
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "application/json",
+        "Referer": f"https://www.nasdaq.com/market-activity/{asset_class}/{ticker}/option-chain",
+    }
+
+    response = requests.get(url, params=params, headers=headers, timeout=30)
+    response.raise_for_status()
+
+    data = response.json()
+
     rows = data["data"]["table"]["rows"]
 
     records = []
@@ -51,7 +115,7 @@ def fetch_nasdaq_option_chain(ticker: str = "SPY") -> pd.DataFrame:
         if strike is None or expiration is None:
             continue
 
-        call = {
+        call_record = {
             "ticker": ticker,
             "expiration": expiration,
             "option_type": "call",
@@ -64,7 +128,7 @@ def fetch_nasdaq_option_chain(ticker: str = "SPY") -> pd.DataFrame:
             "download_time_utc": download_time,
         }
 
-        put = {
+        put_record = {
             "ticker": ticker,
             "expiration": expiration,
             "option_type": "put",
@@ -77,19 +141,32 @@ def fetch_nasdaq_option_chain(ticker: str = "SPY") -> pd.DataFrame:
             "download_time_utc": download_time,
         }
 
-        records.extend([call, put])
+        records.extend([call_record, put_record])
 
     df = pd.DataFrame(records)
+
+    if df.empty:
+        raise RuntimeError(f"No option-chain rows downloaded for {ticker}")
 
     output_path = os.path.join(RAW_DATA_DIR, f"{ticker}_raw_options.csv")
     df.to_csv(output_path, index=False)
 
     print(f"Saved raw options data to: {output_path}")
-    print(f"Rows: {len(df):,}")
+    print(f"Rows downloaded: {len(df):,}")
 
     return df
 
 
 if __name__ == "__main__":
-    df = fetch_nasdaq_option_chain("SPY")
-    print(df.head())
+    ticker = "SPY"
+    asset_class = "etf"
+
+    spot = get_spot_price(ticker=ticker, asset_class=asset_class)
+    print(f"{ticker} spot price from Nasdaq: {spot:.2f}")
+
+    options_df = fetch_nasdaq_option_chain(
+        ticker=ticker,
+        asset_class=asset_class,
+    )
+
+    print(options_df.head())
