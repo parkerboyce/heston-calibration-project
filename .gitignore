@@ -1,0 +1,41 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+heston-env/
+venv/
+.env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
+
+# VS Code
+.vscode/
+
+# Data files
+data/raw/
+data/intermediate/
+
+# Large generated outputs
+reports/models/
+reports/figures/
+
+# Logs
+*.log
+
+# PyTorch
+*.pt
+
+# CSV outputs (optional)
+# Uncomment if you do not want generated datasets tracked
+# data/processed/*.csv
+
+# Build files
+build/
+dist/
+*.egg-info/
