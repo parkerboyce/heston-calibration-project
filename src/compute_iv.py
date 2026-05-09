@@ -18,10 +18,10 @@ def compute_implied_vols(
 ) -> pd.DataFrame:
     df = pd.read_csv(input_path)
     df = df[
-    (df["T"] >= 7/365)
+    (df["T"] >= 14/365)
     & (df["moneyness"] >= 0.85)
     & (df["moneyness"] <= 1.15)
-    & (df["relative_spread"] < 0.25)
+    & (df["relative_spread"] < 0.2)
 ].copy()
     ivs = []
 
@@ -41,8 +41,8 @@ def compute_implied_vols(
     df = df.dropna(subset=["bs_implied_vol"]).copy()
 
     df = df[
-        (df["bs_implied_vol"] > 0.01)
-        & (df["bs_implied_vol"] < 3.00)
+        (df["bs_implied_vol"] > 0.05)
+        & (df["bs_implied_vol"] < 1.00)
     ].copy()
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)

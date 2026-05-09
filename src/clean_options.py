@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
-
 import numpy as np
 import pandas as pd
+import requests
 
 
 RAW_PATH = "data/raw/SPY_raw_options.csv"
@@ -12,57 +11,90 @@ PROCESSED_DIR = "data/processed"
 PROCESSED_PATH = "data/processed/SPY_clean_options.csv"
 
 
-def parse_expiration_dates(expiration_series: pd.Series) -> pd.Series:
-    """
-    Handles expiration formats like:
-    - '2026-05-15'
-    - 'May 1'
-    - 'May 1, 2026'
-    """
+# ----------------------------
+# Spot Price (Nasdaq)
+# ----------------------------
+def clean_num(x):
+    if x is None:
+        return None
+    x = str(x).replace("$", "").replace(",", "").strip()
+    if x in {"", "--", "N/A", "nan"}:
+        return None
+    try:
+        return float(x)
+    except:
+        return None
 
-    current_year = pd.Timestamp.today().year
+
+def get_spot_price(ticker: str = "SPY", asset_class: str = "etf") -> float:
+    url = f"https://api.nasdaq.com/api/quote/{ticker}/info"
+
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "application/json",
+    }
+
+    params = {"assetclass": asset_class}
+
+    res = requests.get(url, headers=headers, params=params, timeout=30)
+    res.raise_for_status()
+
+    data = res.json()
+    price = data["data"]["primaryData"]["lastSalePrice"]
+
+    spot = clean_num(price)
+
+    if spot is None:
+        raise ValueError("Could not parse spot price")
+
+    return spot
+
+
+# ----------------------------
+# Expiration Parser
+# ----------------------------
+def parse_expiration(exp_series: pd.Series) -> pd.Series:
     today = pd.Timestamp.today().normalize()
+    current_year = today.year
 
-    exp = expiration_series.astype(str).str.strip()
+    exp_series = exp_series.astype(str).str.strip()
 
-    # Add current year to values like "May 1"
-    exp = exp.apply(
-        lambda x: f"{x}, {current_year}"
-        if len(x.split(",")) == 1 and not x[-4:].isdigit()
-        else x
-    )
+    def fix_date(x):
+        # If no year present → append current year
+        if "," not in x:
+            x = f"{x}, {current_year}"
 
-    parsed = pd.to_datetime(exp, errors="coerce")
+        dt = pd.to_datetime(x, errors="coerce")
 
-    # If parsed date is already in the past, assume next year
-    parsed = parsed.where(parsed >= today, parsed + pd.DateOffset(years=1))
+        # If still invalid → drop later
+        if pd.isna(dt):
+            return pd.NaT
 
-    return parsed
+        # If already passed → assume next year
+        if dt < today:
+            dt = dt + pd.DateOffset(years=1)
+
+        return dt
+
+    return exp_series.apply(fix_date)
 
 
+# ----------------------------
+# Main Cleaning Function
+# ----------------------------
 def clean_options(
     raw_path: str = RAW_PATH,
-    processed_path: str = PROCESSED_PATH,
-    spot: float = 500.0,
+    output_path: str = PROCESSED_PATH,
+    ticker: str = "SPY",
 ) -> pd.DataFrame:
-    """
-    Cleans raw option-chain data into a usable research dataset.
-
-    Parameters
-    ----------
-    raw_path:
-        Path to raw options CSV.
-    processed_path:
-        Output path for cleaned CSV.
-    spot:
-        Current underlying spot price. Temporary manual value.
-        Later we will replace this with a robust market-data source.
-    """
 
     os.makedirs(PROCESSED_DIR, exist_ok=True)
 
     df = pd.read_csv(raw_path)
 
+    # ----------------------------
+    # Basic validation
+    # ----------------------------
     required_cols = [
         "ticker",
         "expiration",
@@ -76,49 +108,54 @@ def clean_options(
         "download_time_utc",
     ]
 
-    missing = [col for col in required_cols if col not in df.columns]
+    missing = [c for c in required_cols if c not in df.columns]
     if missing:
-        raise ValueError(f"Missing required columns in raw data: {missing}")
+        raise ValueError(f"Missing columns: {missing}")
 
+    # ----------------------------
+    # Time fields
+    # ----------------------------
     df["quote_datetime"] = pd.to_datetime(
         df["download_time_utc"], errors="coerce", utc=True
     )
 
-    df["quote_datetime_naive"] = df["quote_datetime"].dt.tz_localize(None)
-
+    df["quote_datetime"] = df["quote_datetime"].dt.tz_localize(None)
     df["quote_date"] = df["quote_datetime"].dt.date
 
-    df["expiration"] = parse_expiration_dates(df["expiration"])
+    df["expiration"] = parse_expiration(df["expiration"])
 
-    df = df.dropna(subset=["quote_datetime_naive", "expiration"])
+    df = df.dropna(subset=["quote_datetime", "expiration"])
 
-    df["days_to_expiry"] = (
-        df["expiration"] - df["quote_datetime_naive"]
-    ).dt.days
-
+    df["days_to_expiry"] = (df["expiration"] - df["quote_datetime"]).dt.days
     df["T"] = df["days_to_expiry"] / 365.0
 
-    numeric_cols = [
-        "strike",
-        "bid",
-        "ask",
-        "lastPrice",
-        "volume",
-        "openInterest",
-    ]
+    # ----------------------------
+    # Numeric conversion
+    # ----------------------------
+    numeric_cols = ["strike", "bid", "ask", "lastPrice", "volume", "openInterest"]
 
     for col in numeric_cols:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df["mid_price"] = (df["bid"] + df["ask"]) / 2.0
+    # ----------------------------
+    # Prices
+    # ----------------------------
+    df["mid_price"] = (df["bid"] + df["ask"]) / 2
     df["spread"] = df["ask"] - df["bid"]
     df["relative_spread"] = df["spread"] / df["mid_price"]
 
-    df["spot"] = float(spot)
+    # ----------------------------
+    # Spot + moneyness
+    # ----------------------------
+    spot = get_spot_price(ticker)
+    df["spot"] = spot
+
     df["moneyness"] = df["strike"] / df["spot"]
     df["log_moneyness"] = np.log(df["moneyness"])
 
-    # Basic quality filters
+    # ----------------------------
+    # Filtering (very important)
+    # ----------------------------
     df = df[
         (df["strike"] > 0)
         & (df["bid"] > 0)
@@ -126,12 +163,15 @@ def clean_options(
         & (df["ask"] >= df["bid"])
         & (df["mid_price"] > 0)
         & (df["T"] > 0)
-        & (df["relative_spread"] < 0.50)
-        & (df["moneyness"] > 0.70)
-        & (df["moneyness"] < 1.30)
+        & (df["relative_spread"] < 0.5)
+        & (df["moneyness"] > 0.7)
+        & (df["moneyness"] < 1.3)
     ].copy()
 
-    useful_cols = [
+    # ----------------------------
+    # Final columns
+    # ----------------------------
+    cols = [
         "ticker",
         "option_type",
         "quote_date",
@@ -152,15 +192,13 @@ def clean_options(
         "openInterest",
     ]
 
-    df = df[useful_cols].sort_values(
-        ["expiration", "option_type", "strike"]
-    )
+    df = df[cols].sort_values(["expiration", "option_type", "strike"])
 
-    df.to_csv(processed_path, index=False)
+    df.to_csv(output_path, index=False)
 
-    print(f"Saved cleaned options data to: {processed_path}")
-    print(f"Rows after cleaning: {len(df):,}")
-    print(f"Manual spot price used: {spot:.2f}")
+    print(f"Saved cleaned data → {output_path}")
+    print(f"Rows: {len(df):,}")
+    print(f"Spot: {spot:.2f}")
 
     return df
 
