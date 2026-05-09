@@ -116,6 +116,24 @@ The neural network surrogate dramatically accelerates Heston-implied volatility 
 
 ---
 
+## Market vs Heston Smile
+
+![Market vs Heston Smile](reports/figures/market_vs_heston_smile.png)
+
+---
+
+## Neural Network Predicted vs True IV
+
+![NN Predicted vs True](reports/figures/surrogate_predicted_vs_true.png)
+
+---
+
+## Surrogate Training Loss
+
+![Training Loss](reports/figures/surrogate_training_loss.png)
+
+---
+
 # Technologies Used
 
 - Python
